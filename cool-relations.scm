@@ -319,8 +319,24 @@ length instantiated at the very least, unless you're dealing with a factor that
 is a power of two. Later in this file is a discussion on divisibility by three
 with Oleg numerals.
 
+Finally, some recursive algorithms depend on successsorship, which is better 
+to be encoded directly than through pluso, which has a lot of machinecy that
+is overhead.
+|#
 
+(defrel (+1o n n+1)
+  (conde
+    ((== n '()) (== n+1 '(1)))
+    ((fresh (d)
+       (== n `(0 . ,d))
+       (== n+1 `(1 . ,d))
+       (poso d)))
+    ((fresh (d d+1)
+       (== n `(1 . ,d))
+       (== n+1 `(0 . ,d+1))
+       (+1o d d+1)))))
 
+#|
 Less-than relations
 ===================
 
@@ -996,7 +1012,6 @@ assignment. The classic miniKanren lookupo will do.
 3-COLOR
 =======
 
-
 |#
 
 (define (3coloro graph red green blue)
@@ -1258,9 +1273,6 @@ same.
      
 #|
 
-
-
-
 The Cartesian product
 =====================
 
@@ -1495,12 +1507,9 @@ since no other cases can be taken, the whole query fails finitely.
 A tricky relation: lengtho
 ==========================
 
-Writing a relation between a list and the Oleg numeral representation of its
-length is not straightforward.
-
-At first, this seems like a simple translation from the recursive definition of
-the length function. The following definition is adapted from TRS2e page 104,
-box 120:
+Let's write a relation relating a list and its length represented as an Oleg
+numeral. TRS2e page 104 box 120 presents a length relation based off of the
+recursive length function. Here is that implementation:
 |#
 
 (defrel (lengtho/1 l n)
@@ -1508,178 +1517,65 @@ box 120:
     ((== l '()) (== n '()))
     ((fresh (a d n-1)
        (== l `(,a . ,d))
-       (pluso n-1 '(1) n)
+       (+1o n-1 n)
        (lengtho/1 d n-1)))))
 
 #|
-In box 121, the relation is tested with run 1:
 
-> (run 1 (n) (lengtho/1 '(jicama rhubarb guava) n))
-((1 1))
-
-What happens if we ask for all answers? Since a list has only one length, we
-expect it to succeed once and halt.
-
-> (run* (n) (lengtho/1 '(jicama rhubarb guava) n))
-...
-
-Instead, the query runs forever! It cannot determine that the search is
-complete.
-
-However, run* works for a different test. This query asks for
-all lists that have 5 elements:
+Let's test this relation on a query that asks for all lists that have 5
+elements:
 
 > (run* (ls) (lengtho/1 ls '(1 0 1)))
 ((_.0 _.1 _.2 _.3 _.4))
 
+The query halts with one answer: a term that subsumes all lists of length 5.
 
-This query halts after producing one term that represents all lists of length
-5.
+Box 121 of TRS2e, tests the relation like so:
 
-Here is an alternate definition that recurs on n rather than on the list. We
-use the standard recursion pattern over Oleg numbers. An Oleg number is either:
-- zero, or
-- 2n, where n is positive, or
-- 2n+1
-
-Therefore, the corresponding list must be either empty, double the length
-of another list, or one more than double the length of another list. This
-definition factors out the "double length" computation to avoid redundancy:
-|#
-
-(defrel (lengtho/2 l n)
-  (conde
-    ((== n '()) (== l '()))
-    ((fresh (a d plus-one rec 2rec)
-       (== n `(,a . ,d))
-       (conde
-         ((== a 0) (poso d) (== l 2rec))
-         ((== a 1) (== l `(,plus-one . ,2rec))))
-       (double-lengtho rec 2rec)
-       (lengtho/2 rec d)))))
-
-
-#|
-lengtho/2 uses a helper relation, double-lengtho, defined as follows:
-|#
-
-(defrel (double-lengtho l 2l)
-  (conde
-    ((== l '()) (== 2l '()))
-    ((fresh (x y z d 2d)
-       (== l `(,x . ,d))
-       (== 2l `(,y ,z . ,2d))
-       (double-lengtho d 2d)))))
-
-#|
-This is straightforward to write. Exercise for the reader: Write a relation
-over two lists that succeeds if there exists some n such that one list has
-length 2n+1 while the other has length 7n+3.
-
-We can test lengtho/2 with the same queries:
-
-> (run 1 (n) (lengtho/2 '(jicama rhubarb guava) n))
+> (run 1 (n) (lengtho/1 '(jicama rhubarb guava) n))
 ((1 1))
 
-> (run* (n) (lengtho/2 '(jicama rhubarb guava) n))
+It correctly identifies that '(jicama rhubarb guava) has length 3. But could
+'(jicama rhubarb guava) have another length?
+
+> (run 2 (n) (lengtho/1 '(jicama rhubarb guava) n))
 ...
 
-> (run* (ls) (lengtho/2 ls '(1 0 1)))
-...
+We expect the above query to find '(1 1) and halt, having exhausted the only
+answer. Instead, it runs forever. Notice that the query involves the call
+(pluso n-1 '(1) n), where both n-1 and n are uninstantiated logic variables.
+This call succeeds with an infinite strseam of possible instantiations for n-1
+and n: zero and one, one and two, two and three, and so on. Even though the
+subsequent call to lengtho/1 will always fail since n is too large to be
+the length, miniKanren keeps trying with a new instantiation of n from pluso.
 
-lengtho/2 diverges on both run* cases! We need a third implementation that
-takes a fundamentally different approach.
+To prevent this issue, we provide a structural hint before counting the number
+of elements in the list. For all lists l and Oleg numberals n, if a list l has
+length n, then the bitlength of n must be less than or equal to the length of l.
+For example, () has length (), (_.0) has length (1), (_.0 _.1) has length (0 1),
+(_.0 _.1 _.2) has length (1 1) and so on. Notice that the length of l grows
+faster than the length of n.
 
-This third relation steps outside the relational paradigm. To paraphrase Olin
-Shivers, it's okay to cheat as long as you don't get caught.
-
-We inspect the list and its Oleg length manually using miniKanren's project
-operator. This operator gives control back to the host language to construct a
-miniKanren goal. project allows you to examine logic terms in their current
-state (walked in the substitution) and construct goals based on those values.
-
-Using project responsibly requires careful consideration—it does not provide
-safety guarantees. It's easy to accidentally write unsound or incomplete
-relational programs with project, so we must be very careful.
-
-Despite these risks, project can help us write a robust version of lengtho.
-Here's the approach:
-
-Within a project, if l is a proper list, it has exactly one length. Unification
-can enforce this one-to-one relationship. If l is a partially instantiated list
-(a term that subsumes lists), it must subsume an infinite family of lists. The
-same applies if l is a fresh variable. If l is neither a proper list, nor a
-dotted list with a variable tail, nor a fresh variable, then l can never unify
-with a list.
-
-Before implementing the project analysis, let's write host language functions
-to recognize these cases. Scheme provides list? for proper lists, and mk.scm
-provides var? for fresh variables. We only need to define subsumes-list?:
+Let length<=o be a relation on two lists l1 and l2 where
+(<= (length l1) (length l2)).
 |#
 
-(define (subsumes-list? l)
-  (or
-    (var? l)
-    (and
-      (pair? l)
-      (subsumes-list? (cdr l)))))
+(defrel (length<=o l1 l2)
+  (conde
+    ((== l1 '()))
+    ((fresh (a1 a2 d1 d2)
+       (== l1 `(,a1 . ,d1))
+       (== l2 `(,a2 . ,d2))
+       (length<=o d1 d2)))))
 
 #|
-If l is a fully instantiated list, it has exactly one length, so we unify n
-with that length. If l could unify with a list but isn't fully instantiated, it
-unifies with an infinite family of lists. We enumerate these by grounding n to
-any Oleg number and using an existing lengtho that works correctly when n is
-ground (like lengtho/1). Otherwise, we fail.
-|#
-
-(defrel (lengtho/3 l n)
-  (project (l n)
-    (cond
-      ((list? l)
-       (== n (build-num (length l))))
-      ((subsumes-list? l)
-       (fresh () (olego n) (lengtho/1 l n)))
-      (else fail))))
-
-#|
-Let's test it:
-
-> (run* (n) (lengtho/3 '(jicama rhubarb guava) n))
-((1 1))
-
-> (run* (ls) (lengtho/3 ls '(1 0 1)))
-((_.0 _.1 _.2 _.3 _.4))
-
-It halts on both queries! Now consider one more test case:
-
-> (run 3 (q) (lengtho/3 q q))
-(() (1) (0 1))
-
-> (run 4 (q) (lengtho/3 q q))
-...
-
-The query for Oleg numerals that describe their own length runs forever when
-requesting a fourth solution. It can be proved by induction that no Oleg number
-greater than 2 describes its own length. While this fact could be encoded in
-another lengtho implementation, handling shared variables creates
-complications.
-
-Here is the paper that introduced Oleg numerals, "Pure, Declarative and
-Constructive Relations":
-
-https://okmij.org/ftp/Prolog/Arithm/arithm.pdf
-
-It omits cases with shared variables since they can represent arbitrary
-Diophantine equations, which are undecidable. I believe lengtho should match
-this expectation: running forever with shared variables is acceptable.
-
-Therefore, let lengtho/3 be the canonical implementation of the lengtho
-relation.
-
+So the canonical lengtho implementation can length-instantiate n before running
+to avoid the infinite loop.
 |#
 
 (defrel (lengtho l n)
-  (lengtho/3 l n))
+  (length<=o n l)
+  (lengtho/1 l n))
 
 #|
 
@@ -1716,19 +1612,15 @@ A few observations: First, notice the unification of #t with the result of
 prime?. This converts the boolean value from the world of functions into a
 success goal in the world of relations.
 
-Second, note that the definition of primeo invokes olego: a relation introduced
-earlier that should almost always be avoided. Here is an exception. When you
-intend to project a logic variable, you should make sure it is sufficiently
-ground first. I would not be able to call the Scheme helper functions,
-unbuild-num and prime?, without first removing all logic variables from the
-walk*-ed representation of n. Notice that this was NOT done for lengtho/3,
-where it was possible to project the list--with extreme care--while keeping its
-tail fresh.
+Second, note that the definition of primeo invokes olego. Usually, olego
+should be avoided, but this is an exception. Using olego sufficiently grounds
+the variable before projection. In the world of Scheme, unbuild-num and prime?
+do not know what a logic variable is.
 
 The combination of a grounding relation with project should not be
-underestimated. Here, olego has the effect of generating Oleg numerals in
-nondecreasing bitlength order, which implies primeo will generate shorter
-bitlength primes before longer ones.
+underestimated. As a consequence of miniKanren's search strategy, olego has the
+effect of generating Oleg numerals in nondecreasing bitlength order, which
+implies primeo will generate shorter bitlength primes before longer ones.
 
 > (run 10 (q) (primeo q))
 ((0 1)
@@ -1752,11 +1644,9 @@ finitely.
 > (run* (q) (primeo '(1 1 1 0 1)))
 (_.0)
 
-There are many downsides to this relation. The primality test, prime?, does
-slow trial division, for one. Secondly, there's probably a way to quickly omit
-composite numbers before projecting (for example, by replacing the grounding
-olego relation with something like odd-olego). There's also the fact that
-primeo uses a non-relational operator, project.
+There are downsides to this relation. First, the primality test, prime?, does
+slow trial division. Second, notice that olego emits many even numbers which
+get discarded. Third, primeo uses a non-relational operator, project.
 
 The final downside to discuss is that this relation never leaves bits of the
 prime Oleg numeral fresh. For example, it would be an improvement if:
@@ -1765,9 +1655,10 @@ is just a local compression of 5 and 7 into one term. However, I believe it is
 impossible for there to be any global pattern of fresh bits that covers an
 infinite subset of the prime Oleg numerals.
 
-Using primeo, larger relations can be built. For example, the Fundamental
-Theorem of Arithmetic guarantees a one-to-one correspondence from every natural
-number to every ordered list of primes. One corresponds to the empty list.
+Here's an example of using primeo as a subgoal in another relation. The
+Fundamental Theorem of Arithmetic guarantees a one-to-one correspondence from
+every natural number to every ordered list of primes. The number '(1)
+corresponds to the empty list.
 
 |#
 
